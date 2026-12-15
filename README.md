@@ -1,22 +1,37 @@
-# sony-remote
+# Sony Alpha Webcam
 
-[![CI](https://github.com/artembaechka/sony-alpha-webcam/actions/workflows/ci.yml/badge.svg)](https://github.com/artembaechka/sony-alpha-webcam/actions/workflows/ci.yml)
+[Download the Windows x64 ZIP (v0.1.0)](https://github.com/artembaechka/sony-alpha-webcam/releases/download/v0.1.0/sony-remote-0.1.0-windows-x64.zip) · [All releases](https://github.com/artembaechka/sony-alpha-webcam/releases)
 
-Open-source live view, remote control and virtual webcam for Sony Alpha
-cameras over USB, written in Rust. A replacement for Sony's *Imaging Edge
-Webcam* that needs **no driver installation**.
+## Demo
 
-Tested with an **ILCE-6300 (A6300)**, firmware 2.0, on Windows 11.
+Use a Sony A6300 as a webcam in OBS over USB. Keep the live view open
+and change ISO, shutter speed or aperture from the same window.
 
-## Features
+![Sony A6300 → OBS over USB](docs/assets/social-preview.png)
 
-- Live view at ~30 fps (1024×576 JPEG from the camera).
-- Exposure: aperture, shutter speed, ISO, exposure compensation, white balance.
-- Focus: hold-to-autofocus (shutter half press), focus status.
-- Virtual webcam “Sony Camera (sony-remote)” for Zoom, Teams, OBS, Discord
-  and browsers (1280×720 NV12 @ 30 fps).
-- Reconnects automatically after the cable is unplugged or the camera is
-  switched off.
+The A6300 typically sends **1024×576** JPEG frames. The app shows the
+measured input frame rate and scales the picture for a **1280×720 NV12
+virtual camera at 30 fps**. The extra pixels come from scaling.
+
+## Quick start
+
+1. Extract the ZIP. Keep `sony-remote.exe` and `sony_remote_vcam.dll` together.
+2. Close Sony Imaging Edge Webcam. On the camera, choose **MENU → Setup → USB Connection → PC Remote**, then connect it with a USB data cable.
+3. Run `sony-remote.exe`. Check the live view. If **Install webcam** appears, click it and approve the Windows administrator prompt.
+4. Keep the app running. In OBS, add a **Video Capture Device** and select **Sony Camera (sony-remote)**. You can also select it in Zoom, Teams, Discord and browsers.
+
+**Compatibility** — Tested on Sony ILCE-6300 (A6300), firmware 2.0, Windows 11.
+Other models are unconfirmed.
+
+**Permissions** — No USB driver swap. Live view uses the built-in Windows
+driver. Registering the system-wide virtual camera requires administrator
+rights once.
+
+## Camera controls
+
+Adjust exposure, white balance and focus while watching the preview.
+Hold **Autofocus** to half-press the shutter. If you unplug the camera or
+switch it off, the app automatically tries to reconnect.
 
 ## How it works
 
@@ -36,25 +51,12 @@ Notes on the A6300 (see `fixtures/a6300` for raw dumps):
 - Exposure is only adjustable with the mode dial on P/A/S/M.
 - The A6300 does not offer remote manual focus; use the focus ring.
 
-## Download
-
-Grab `sony-remote-<version>-windows-x64.zip` from the
-[Releases](https://github.com/artembaechka/sony-alpha-webcam/releases) page,
-unpack it anywhere and run `sony-remote.exe`. Keep `sony_remote_vcam.dll`
-next to the executable — it is needed for the virtual webcam.
-
-## Camera setup
-
-1. MENU → Setup (toolbox) → **USB Connection** → **PC Remote**.
-2. Connect the camera with a USB cable.
-3. Close Sony Imaging Edge Webcam if it is running (it holds the camera).
-
 ## Build
 
 Requires Rust (MSVC toolchain, see `rust-toolchain.toml`) and Windows 11.
 
 ```
-cargo build --release
+cargo build --workspace --release
 ```
 
 Produces `target\release\sony-remote.exe` and `target\release\sony_remote_vcam.dll`
@@ -78,7 +80,7 @@ creates a system-wide virtual camera. The GUI offers the same through the
 While no `sony-remote` is running, the virtual camera shows a dark
 placeholder image.
 
-### Diagnostics
+## Diagnostics
 
 ```
 sony-remote list                          # portable devices, Sony ones marked with *
@@ -95,4 +97,4 @@ The DLL logs through `OutputDebugString` (view with Sysinternals DebugView,
 
 ## License
 
-MIT OR Apache-2.0
+[MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE)

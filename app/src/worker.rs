@@ -145,11 +145,16 @@ fn decoder_thread(rx: Receiver<Vec<u8>>, shared: Arc<Shared>, listeners: Vec<Fra
         let Some((width, height, rgba)) = decode(&jpeg) else { continue };
         seq += 1;
         let frame = Arc::new(Frame { width, height, rgba, seq });
-        *shared.frame.lock().unwrap() = Some(frame.clone());
+        let first = shared.frame.lock().unwrap().replace(frame.clone()).is_none();
+        if first {
+            window_start = Instant::now();
+            window_frames = 0;
+            *shared.fps.lock().unwrap() = 0.0;
+        }
         for l in &listeners {
             l(&frame);
         }
-        window_frames += 1;
+        window_frames += u32::from(!first);
         let elapsed = window_start.elapsed();
         if elapsed >= Duration::from_secs(1) {
             *shared.fps.lock().unwrap() = window_frames as f32 / elapsed.as_secs_f32();
@@ -188,7 +193,7 @@ fn find_camera() -> Found {
     }
     match wrong {
         Some(mode) => Found::WrongMode(format!(
-            "Camera is connected in {mode} mode. Set MENU → Setup → USB Connection → PC Remote and reconnect the cable."
+            "Detected {mode}. Disconnect the cable, change the setting and reconnect."
         )),
         None => Found::Nothing,
     }
@@ -289,6 +294,7 @@ fn session(
     shared: &Arc<Shared>,
     jpeg_tx: &Sender<Vec<u8>>,
 ) -> anyhow::Result<()> {
+    *shared.frame.lock().unwrap() = None;
     shared.set_status(Status::Connecting(entry.display_name().to_owned()));
     let transport = WpdTransport::open(&entry.id)?;
     let mut cam = SonyCamera::new(transport);

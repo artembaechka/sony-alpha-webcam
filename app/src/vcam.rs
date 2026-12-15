@@ -38,6 +38,7 @@ fn bundled_dll() -> Result<PathBuf> {
 /// State shown in the UI.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum VcamState {
+    Checking,
     NotInstalled,
     /// Installed, no application is watching it.
     Idle,
@@ -50,22 +51,39 @@ pub struct VcamStatus(AtomicU8);
 impl VcamStatus {
     pub fn get(&self) -> VcamState {
         match self.0.load(Ordering::Relaxed) {
-            0 => VcamState::NotInstalled,
-            1 => VcamState::Idle,
+            0 => VcamState::Checking,
+            1 => VcamState::NotInstalled,
+            2 => VcamState::Idle,
             _ => VcamState::Streaming,
         }
     }
     fn set(&self, s: VcamState) {
         self.0.store(s as u8, Ordering::Relaxed);
     }
+    // A shared buffer alone does not prove that registration succeeded.
+    fn set_streaming(&self, active: bool) {
+        let (from, to) =
+            if active { (VcamState::Idle, VcamState::Streaming) } else { (VcamState::Streaming, VcamState::Idle) };
+        let _ = self.0.compare_exchange(from as u8, to as u8, Ordering::Relaxed, Ordering::Relaxed);
+    }
+
     pub fn mark_installed(&self) {
-        let _ = self.0.compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed);
+        self.set(VcamState::Idle);
     }
 }
 
 /// Frame listener that feeds the virtual camera when someone is watching.
 pub fn writer() -> (FrameListener, Arc<VcamStatus>) {
-    let status = Arc::new(VcamStatus(AtomicU8::new(if is_installed() { 1 } else { 0 })));
+    let status = Arc::new(VcamStatus(AtomicU8::new(VcamState::Checking as u8)));
+    let check = status.clone();
+    std::thread::spawn(move || match registered() {
+        Ok(true) => check.mark_installed(),
+        Ok(false) => check.set(VcamState::NotInstalled),
+        Err(e) => {
+            tracing::warn!("webcam check failed: {e:#}");
+            check.set(VcamState::NotInstalled);
+        }
+    });
     let st = status.clone();
     let state = Mutex::new((None::<SharedFrames>, Converter::new(), None::<Instant>));
     let listener: FrameListener = Box::new(move |frame: &Arc<Frame>| {
@@ -79,28 +97,71 @@ pub fn writer() -> (FrameListener, Arc<VcamStatus>) {
             *shm = SharedFrames::open().ok();
         }
         let Some(s) = shm.as_ref() else {
-            if st.get() == VcamState::Streaming {
-                st.set(VcamState::Idle);
-            }
+            st.set_streaming(false);
             return;
         };
         if !s.reader_active() {
-            st.set(VcamState::Idle);
+            st.set_streaming(false);
             // Re-open later: the DLL may have been unloaded and recreated.
             if last_try.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
                 *shm = None;
             }
             return;
         }
-        st.set(VcamState::Streaming);
+        st.set_streaming(true);
         *last_try = Some(Instant::now());
         s.write(|dst| conv.rgba_to_nv12(&frame.rgba, frame.width, frame.height, dst, WIDTH as usize, HEIGHT as usize));
     });
     (listener, status)
 }
 
-pub fn is_installed() -> bool {
-    registry::registered_path().is_some_and(|p| Path::new(&p).exists())
+// A failed Start can leave a valid COM key behind. Check the capture list
+// without activating the device or opening a camera.
+fn find_webcam(verbose: bool) -> Result<Option<windows::Win32::Media::MediaFoundation::IMFActivate>> {
+    use windows::Win32::Media::MediaFoundation::*;
+    use windows::Win32::System::Com::CoTaskMemFree;
+    unsafe {
+        let mut attrs = None;
+        MFCreateAttributes(&mut attrs, 1)?;
+        let attrs = attrs.context("attributes")?;
+        attrs.SetGUID(&MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID)?;
+        let mut list = std::ptr::null_mut();
+        let mut count = 0u32;
+        MFEnumDeviceSources(&attrs, &mut list, &mut count)?;
+        if count == 0 {
+            CoTaskMemFree(Some(list.cast()));
+            return Ok(None);
+        }
+        let devices = std::slice::from_raw_parts_mut(list, count as usize);
+        let mut chosen = None;
+        for d in devices.iter_mut().filter_map(Option::take) {
+            let mut name = windows::core::PWSTR::null();
+            let mut len = 0;
+            if d.GetAllocatedString(&MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, &mut name, &mut len).is_err() {
+                continue;
+            }
+            let n = name.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(name.0 as *const _));
+            if verbose {
+                println!("capture device: {n}");
+            }
+            if n.starts_with(FRIENDLY_NAME) {
+                chosen = Some(d);
+            }
+        }
+        CoTaskMemFree(Some(list as *const _));
+        Ok(chosen)
+    }
+}
+
+fn registered() -> Result<bool> {
+    if !registry::registered_path().is_some_and(|p| Path::new(&p).is_file()) {
+        return Ok(false);
+    }
+    let _com = ptp_wpd::ComGuard::new()?;
+    let _mf = Mf::start()?;
+    let present = find_webcam(false)?.is_some();
+    Ok(present)
 }
 
 fn is_admin() -> bool {
@@ -130,7 +191,7 @@ fn run_elevated(args: &str) -> Result<()> {
     };
     println!("Requesting administrator rights…");
     unsafe {
-        ShellExecuteExW(&mut info).context("elevation was refused")?;
+        ShellExecuteExW(&mut info).context("could not request administrator rights")?;
         WaitForSingleObject(info.hProcess, INFINITE);
         let mut code = 1u32;
         let _ = GetExitCodeProcess(info.hProcess, &mut code);
@@ -139,6 +200,9 @@ fn run_elevated(args: &str) -> Result<()> {
         let _ = std::fs::remove_file(&report);
         print!("{text}");
         if code != 0 {
+            if let Some(error) = text.lines().find(|line| line.starts_with("error:")) {
+                bail!("{error}");
+            }
             bail!("elevated process failed (exit code {code})");
         }
     }
@@ -187,12 +251,20 @@ fn create_camera() -> Result<windows::Win32::Media::MediaFoundation::IMFVirtualC
     }
 }
 
+pub fn cancelled(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<windows::core::Error>()
+        .is_some_and(|e| e.code() == windows::Win32::Foundation::ERROR_CANCELLED.to_hresult())
+}
+
 pub fn install(report: Option<PathBuf>) -> Result<()> {
     if !is_admin() && report.is_none() {
         bundled_dll()?;
-        return run_elevated("vcam install");
+        run_elevated("vcam install")?;
+        return confirm_registration();
     }
     with_report(report, |out| {
+        let _com = ptp_wpd::ComGuard::new()?;
         let src = bundled_dll()?;
         let dir = install_dir();
         std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
@@ -212,9 +284,21 @@ pub fn install(report: Option<PathBuf>) -> Result<()> {
             cam.Start(None::<&IMFAsyncCallback>).context("start virtual camera")?;
             let _ = cam.Shutdown();
         }
+        drop(cam);
+        confirm_registration()?;
         out.push_str(&format!("virtual camera \"{FRIENDLY_NAME}\" is ready\n"));
         Ok(())
     })
+}
+
+fn confirm_registration() -> Result<()> {
+    for _ in 0..10 {
+        if registered()? {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    bail!("Windows did not confirm webcam registration. Check camera access and retry.")
 }
 
 pub fn uninstall(report: Option<PathBuf>) -> Result<()> {
@@ -351,33 +435,12 @@ pub fn selftest() -> Result<()> {
 /// saves the last one as a BMP. Developer check of the whole pipeline.
 pub fn consume(frames: usize, bmp: Option<PathBuf>) -> Result<()> {
     use windows::Win32::Media::MediaFoundation::*;
-    use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED};
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let _mf = Mf::start()?;
-        let mut attrs = None;
-        MFCreateAttributes(&mut attrs, 1)?;
-        let attrs = attrs.context("attributes")?;
-        attrs.SetGUID(&MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID)?;
-        let mut list = std::ptr::null_mut();
-        let mut count = 0u32;
-        MFEnumDeviceSources(&attrs, &mut list, &mut count)?;
-        let devices = std::slice::from_raw_parts(list, count as usize);
-        let mut chosen = None;
-        for d in devices.iter().flatten() {
-            let mut name = windows::core::PWSTR::null();
-            let mut len = 0;
-            d.GetAllocatedString(&MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, &mut name, &mut len)?;
-            let n = name.to_string().unwrap_or_default();
-            CoTaskMemFree(Some(name.0 as *const _));
-            println!("capture device: {n}");
-            if n.starts_with(FRIENDLY_NAME) {
-                chosen = Some(d.clone());
-            }
-        }
-        CoTaskMemFree(Some(list as *const _));
-        let act = chosen.with_context(|| format!("\"{FRIENDLY_NAME}\" is not listed"))?;
+        let act = find_webcam(true)?.with_context(|| format!("\"{FRIENDLY_NAME}\" is not listed"))?;
         let source: IMFMediaSource = act.ActivateObject()?;
         let reader = MFCreateSourceReaderFromMediaSource(&source, None)?;
         let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
@@ -442,4 +505,34 @@ fn write_bmp(path: &Path, nv12: &[u8], w: usize, h: usize) -> Result<()> {
     }
     std::fs::write(path, out)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reader_activity_cannot_confirm_registration() {
+        let status = VcamStatus(AtomicU8::new(VcamState::NotInstalled as u8));
+        status.set_streaming(true);
+        status.set_streaming(false);
+        assert_eq!(status.get(), VcamState::NotInstalled);
+        status.mark_installed();
+        status.set_streaming(true);
+        assert_eq!(status.get(), VcamState::Streaming);
+        status.set_streaming(false);
+        assert_eq!(status.get(), VcamState::Idle);
+    }
+
+    #[test]
+    fn uac_cancellation_is_distinct_from_access_denied() {
+        use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_CANCELLED};
+        let shell_error = |code| {
+            anyhow::Error::new(windows::core::Error::from_hresult(code))
+                .context("could not request administrator rights")
+        };
+        assert!(cancelled(&shell_error(ERROR_CANCELLED.to_hresult())));
+        assert!(!cancelled(&shell_error(ERROR_ACCESS_DENIED.to_hresult())));
+        assert!(!cancelled(&anyhow::anyhow!("registration failed")));
+    }
 }

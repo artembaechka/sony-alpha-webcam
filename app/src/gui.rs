@@ -16,15 +16,30 @@ pub fn run() -> anyhow::Result<()> {
     let (vcam_writer, vcam_status) = vcam::writer();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Sony Remote")
+            .with_title("Sony Alpha Webcam")
             .with_inner_size([1340.0, 720.0])
             .with_min_inner_size([640.0, 400.0]),
         ..Default::default()
     };
     eframe::run_native(
-        "Sony Remote",
+        "Sony Alpha Webcam",
         options,
         Box::new(move |cc| {
+            let mut visuals = egui::Visuals::dark();
+            visuals.widgets.noninteractive.fg_stroke.color = Color32::from_gray(192);
+            visuals.panel_fill = Color32::from_rgb(28, 30, 34);
+            visuals.selection.bg_fill = Color32::from_rgb(140, 70, 30);
+            cc.egui_ctx.set_visuals(visuals);
+            // egui's bundled fonts lack the menu path's right arrow on Windows.
+            if let Some(root) = std::env::var_os("SystemRoot") {
+                let path = std::path::PathBuf::from(root).join("Fonts/seguisym.ttf");
+                if let Ok(bytes) = std::fs::read(path) {
+                    let mut fonts = egui::FontDefinitions::default();
+                    fonts.font_data.insert("symbols".into(), Arc::new(egui::FontData::from_owned(bytes)));
+                    fonts.families.entry(egui::FontFamily::Proportional).or_default().push("symbols".into());
+                    cc.egui_ctx.set_fonts(fonts);
+                }
+            }
             let ctx = cc.egui_ctx.clone();
             let listeners: Vec<crate::worker::FrameListener> =
                 vec![vcam_writer, Box::new(move |_frame| ctx.request_repaint())];
@@ -34,10 +49,23 @@ pub fn run() -> anyhow::Result<()> {
     .map_err(|e| anyhow::anyhow!("GUI failed: {e}"))
 }
 
+const ACCENT: Color32 = Color32::from_rgb(255, 161, 85);
+
+#[derive(Default)]
+enum Installation {
+    #[default]
+    Ready,
+    Running(crossbeam_channel::Receiver<anyhow::Result<()>>),
+    Installed,
+    Cancelled,
+    Failed(String),
+}
+
 struct App {
     worker: Worker,
     vcam: Arc<VcamStatus>,
-    vcam_busy: Arc<std::sync::atomic::AtomicBool>,
+    installation: Installation,
+    had_camera: bool,
     texture: Option<TextureHandle>,
     shown_seq: u64,
     frame_size: [usize; 2],
@@ -49,7 +77,8 @@ impl App {
         Self {
             worker,
             vcam,
-            vcam_busy: Default::default(),
+            installation: Installation::Ready,
+            had_camera: false,
             texture: None,
             shown_seq: 0,
             frame_size: [0, 0],
@@ -58,36 +87,49 @@ impl App {
     }
 
     fn vcam_ui(&mut self, ui: &mut egui::Ui) {
-        let busy = self.vcam_busy.load(Ordering::Relaxed);
+        if let Installation::Running(rx) = &self.installation {
+            self.installation = match rx.try_recv() {
+                Ok(Ok(())) => {
+                    self.vcam.mark_installed();
+                    Installation::Installed
+                }
+                Ok(Err(e)) if vcam::cancelled(&e) => Installation::Cancelled,
+                Ok(Err(e)) => Installation::Failed(format!("{e:#}")),
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    Installation::Failed("Installer stopped unexpectedly".into())
+                }
+                Err(crossbeam_channel::TryRecvError::Empty) => {
+                    ui.spinner();
+                    ui.label("Installing webcam…");
+                    return;
+                }
+            };
+        }
         match self.vcam.get() {
+            VcamState::Checking => {
+                ui.label("Checking webcam…");
+            }
             VcamState::Streaming => {
-                ui.label(RichText::new("● Webcam in use").color(Color32::from_rgb(210, 80, 70)));
+                ui.colored_label(ACCENT, "Webcam in use");
             }
             VcamState::Idle => {
-                ui.label(RichText::new("Webcam ready").color(Color32::GRAY))
-                    .on_hover_text(format!("Select \"{}\" in Zoom, OBS, Teams or the browser", vcam_shared::FRIENDLY_NAME));
+                let text = if matches!(self.installation, Installation::Installed) {
+                    "Webcam installed"
+                } else {
+                    "Webcam ready"
+                };
+                ui.label(text)
+                    .on_hover_text(format!("Select \"{}\" in OBS, Zoom or Teams", vcam_shared::FRIENDLY_NAME));
             }
             VcamState::NotInstalled => {
-                let resp = ui
-                    .add_enabled(!busy, egui::Button::new("Install webcam"))
-                    .on_hover_text("Registers the virtual camera (asks for administrator rights once)");
-                if resp.clicked() {
-                    let flag = self.vcam_busy.clone();
-                    let status = self.vcam.clone();
-                    flag.store(true, Ordering::Relaxed);
+                let button = egui::Button::new(RichText::new("Install webcam").color(Color32::BLACK)).fill(ACCENT);
+                let response = ui.add(button).on_hover_text("Requires administrator rights once");
+                if response.clicked() && !response.double_clicked() {
+                    let (tx, rx) = crossbeam_channel::bounded(1);
+                    self.installation = Installation::Running(rx);
                     std::thread::spawn(move || {
-                        let r = vcam::install(None);
-                        if let Err(e) = &r {
-                            tracing::warn!("virtual camera install failed: {e:#}");
-                        }
-                        if vcam::is_installed() {
-                            status.mark_installed();
-                        }
-                        flag.store(false, Ordering::Relaxed);
+                        let _ = tx.send(vcam::install(None));
                     });
-                }
-                if busy {
-                    ui.spinner();
                 }
             }
         }
@@ -95,7 +137,10 @@ impl App {
 
     fn update_texture(&mut self, ctx: &egui::Context) {
         let frame = self.worker.shared.frame.lock().unwrap().clone();
-        let Some(frame) = frame else { return };
+        let Some(frame) = frame else {
+            self.texture = None;
+            return;
+        };
         if frame.seq == self.shown_seq {
             return;
         }
@@ -107,6 +152,52 @@ impl App {
             None => self.texture = Some(ctx.load_texture("liveview", image, TextureOptions::LINEAR)),
         }
     }
+}
+
+fn signal_row(ui: &mut egui::Ui, size: Option<[usize; 2]>, fps: f32) -> egui::Rect {
+    ui.horizontal_wrapped(|ui| {
+        let input = if let Some([w, h]) = size {
+            let rate = if fps > 0.0 { format!("{fps:.1} fps") } else { "measuring fps…".into() };
+            format!("{w}×{h} @ {rate}")
+        } else {
+            "—".into()
+        };
+        ui.label(format!("Camera input  {input}"));
+        ui.add_space(8.0);
+        ui.label(format!("Virtual camera  {}×{} @ {} fps", vcam_shared::WIDTH, vcam_shared::HEIGHT, vcam_shared::FPS));
+    })
+    .response
+    .rect
+}
+
+fn empty_preview(ui: &mut egui::Ui, status: &Status, had_camera: bool) {
+    let (title, detail) = match status {
+        Status::Searching { hint } => (
+            if had_camera { "Connection lost — reconnecting…" } else { "No camera detected" },
+            hint.as_deref().unwrap_or("Turn on the camera and connect it with a USB data cable."),
+        ),
+        Status::WrongMode(msg) => ("Wrong USB mode", msg.as_str()),
+        Status::Error(msg) => {
+            (if had_camera { "Connection lost — reconnecting…" } else { "Connection failed — retrying…" }, msg.as_str())
+        }
+        Status::Connecting(model) => ("Connecting…", model.as_str()),
+        Status::Connected(_) => ("Waiting for live view…", ""),
+    };
+    ui.vertical_centered(|ui| {
+        ui.add_space((ui.available_height() * 0.5 - 55.0).max(0.0));
+        ui.label(RichText::new(title).size(22.0).strong());
+        ui.add_space(10.0);
+        if !matches!(status, Status::Connecting(_) | Status::Connected(_)) {
+            let path = if ui.fonts_mut(|f| f.has_glyph(&egui::FontId::proportional(17.0), '→')) {
+                "MENU → Setup → USB Connection → PC Remote"
+            } else {
+                "MENU > Setup > USB Connection > PC Remote"
+            };
+            ui.label(RichText::new(path).size(17.0).color(ACCENT));
+            ui.add_space(6.0);
+        }
+        ui.label(detail);
+    });
 }
 
 const LABEL_WIDTH: f32 = 96.0;
@@ -126,78 +217,64 @@ impl eframe::App for App {
         let busy = shared.busy.load(Ordering::Relaxed);
         let connected = matches!(status, Status::Connected(_));
 
+        self.had_camera |= connected;
         egui::TopBottomPanel::top("status").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                let (color, text) = match &status {
-                    Status::Connected(m) => (Color32::from_rgb(80, 180, 90), format!("● {m}")),
-                    Status::Connecting(m) => (Color32::from_rgb(220, 170, 50), format!("◌ Connecting to {m}…")),
-                    Status::Searching { .. } => (Color32::GRAY, "○ Waiting for camera…".to_owned()),
-                    Status::WrongMode(_) => (Color32::from_rgb(220, 170, 50), "○ Wrong USB mode".to_owned()),
-                    Status::Error(_) => (Color32::from_rgb(210, 80, 70), "✖ Connection lost, retrying…".to_owned()),
-                };
-                ui.label(RichText::new(text).color(color).strong());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    self.vcam_ui(ui);
-                    ui.separator();
-                    if connected {
-                        if let Some(b) = cam.props.get(&prop::SONY_BATTERY_LEVEL) {
-                            ui.label(format!("Battery {}", format_value(b.code, &b.current)));
-                            ui.separator();
-                        }
-                        ui.label(format!("{:.0} fps  {}×{}", fps, self.frame_size[0], self.frame_size[1]));
-                        if busy {
-                            ui.spinner();
-                        }
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if let Status::Connected(model) = &status {
+                    ui.strong(model);
+                    if let Some(b) = cam.props.get(&prop::SONY_BATTERY_LEVEL) {
+                        ui.label(format!("Battery {}", format_value(b.code, &b.current)));
                     }
-                });
+                    if busy {
+                        ui.spinner();
+                    }
+                }
+                self.vcam_ui(ui);
             });
+            let size = (connected && self.texture.is_some()).then_some(self.frame_size);
+            signal_row(ui, size, fps);
+            match &self.installation {
+                Installation::Cancelled => {
+                    ui.colored_label(ACCENT, "Installation cancelled at the Windows administrator prompt.");
+                }
+                Installation::Failed(e) => {
+                    ui.colored_label(ACCENT, format!("Installation failed: {e}"));
+                }
+                _ => {}
+            }
+            if connected {
+                if let Some((_, msg)) =
+                    shared.notice.lock().unwrap().as_ref().filter(|(t, _)| t.elapsed() < Duration::from_secs(6))
+                {
+                    ui.colored_label(ACCENT, msg);
+                }
+            }
+            ui.add_space(4.0);
         });
 
-        let notice = shared.notice.lock().unwrap().clone();
-        let detail = match &status {
-            Status::Searching { hint } => Some(hint.clone().unwrap_or_else(|| {
-                "Turn the camera on, set MENU → Setup → USB Connection → PC Remote and connect it via USB.".to_owned()
-            })),
-            Status::WrongMode(msg) | Status::Error(msg) => Some(msg.clone()),
-            _ => notice
-                .filter(|(t, _)| t.elapsed() < Duration::from_secs(6))
-                .map(|(_, m)| m),
-        };
-        if let Some(detail) = detail {
-            egui::TopBottomPanel::bottom("detail").show(ctx, |ui| {
-                ui.label(RichText::new(detail).color(Color32::from_rgb(220, 170, 50)));
+        if connected {
+            egui::SidePanel::right("controls").resizable(false).exact_width(316.0).show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| self.controls(ui, &cam, busy));
             });
         }
 
-        egui::SidePanel::right("controls")
-            .resizable(false)
-            .exact_width(330.0)
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.add_enabled_ui(connected, |ui| self.controls(ui, &cam, busy));
-                });
-            });
-
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(Color32::from_gray(16)))
-            .show(ctx, |ui| {
-                let avail = ui.available_size();
-                match &self.texture {
-                    Some(tex) if connected => {
-                        let [w, h] = self.frame_size;
-                        let scale = (avail.x / w as f32).min(avail.y / h as f32);
-                        let size = egui::vec2(w as f32 * scale, h as f32 * scale);
-                        ui.centered_and_justified(|ui| {
-                            ui.add(egui::Image::new((tex.id(), size)).fit_to_exact_size(size));
-                        });
-                    }
-                    _ => {
-                        ui.centered_and_justified(|ui| {
-                            ui.label(RichText::new("No live view").color(Color32::GRAY).size(20.0));
-                        });
-                    }
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(Color32::from_gray(16))).show(ctx, |ui| {
+            let avail = ui.available_size();
+            match &self.texture {
+                Some(tex) if connected => {
+                    let [w, h] = self.frame_size;
+                    let scale = (avail.x / w as f32).min(avail.y / h as f32);
+                    let size = egui::vec2(w as f32 * scale, h as f32 * scale);
+                    ui.centered_and_justified(|ui| {
+                        ui.add(egui::Image::new((tex.id(), size)).fit_to_exact_size(size));
+                    });
                 }
-            });
+                _ => {
+                    empty_preview(ui, &status, self.had_camera);
+                }
+            }
+        });
 
         // Keep the status line fresh even without frames.
         ctx.request_repaint_after(Duration::from_millis(250));
@@ -332,7 +409,7 @@ impl App {
                     .unwrap_or_default();
                 if editable && !choices.is_empty() {
                     egui::ComboBox::from_id_salt(("prop", code))
-                        .width(150.0)
+                        .width(132.0)
                         .selected_text(&current)
                         .height(400.0)
                         .show_ui(ui, |ui| {
@@ -345,7 +422,7 @@ impl App {
                             }
                         });
                 } else {
-                    ui.add_sized([150.0, 20.0], egui::Label::new(RichText::new(&current).strong()));
+                    ui.add_sized([132.0, 20.0], egui::Label::new(RichText::new(&current).strong()));
                 }
                 if steppable && ui.small_button("▶").clicked() {
                     self.worker.send(Command::Step { code, dir: StepDirection::Up });
@@ -353,5 +430,29 @@ impl App {
             });
         });
         ui.end_row();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signal_labels_fit_the_minimum_window() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 400.0))),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let bounds = ui.max_rect();
+                for (size, fps) in [(None, 0.0), (Some([1024, 576]), 0.0), (Some([1024, 576]), 29.8)] {
+                    let row = signal_row(ui, size, fps);
+                    assert!(bounds.contains_rect(row));
+                    assert!(row.height() < 30.0);
+                }
+            });
+        });
     }
 }
