@@ -97,6 +97,15 @@ fn install_move_filter(cc: &eframe::CreationContext<'_>) {
 
 const ACCENT: Color32 = Color32::from_rgb(255, 161, 85);
 
+fn autofocus_held(response: &egui::Response, was_held: bool) -> bool {
+    // egui drops the click target after its click timeout. Only use it to
+    // start a half-press, then follow the physical button until release.
+    response.ctx.input(|input| {
+        input.focused && input.pointer.primary_down()
+            && (was_held || (input.pointer.primary_pressed() && response.is_pointer_button_down_on()))
+    })
+}
+
 #[derive(Default)]
 enum Installation {
     #[default]
@@ -278,6 +287,9 @@ impl eframe::App for App {
         let fps = *shared.fps.lock().unwrap();
         let busy = shared.busy.load(Ordering::Relaxed);
         let connected = matches!(status, Status::Connected(_));
+        if !connected {
+            self.af_down = false;
+        }
 
         self.had_camera |= connected;
         egui::TopBottomPanel::top("status").show(ctx, |ui| {
@@ -391,11 +403,12 @@ impl App {
                 ui.label("Status");
                 let text = format_value(f.code, &f.current);
                 let color = match f.current_int() {
-                    Some(2) => Color32::from_rgb(80, 180, 90),
-                    Some(3) => Color32::from_rgb(210, 80, 70),
+                    Some(2 | 6) => Color32::from_rgb(80, 180, 90),
+                    Some(3 | 7) => ACCENT,
                     _ => Color32::GRAY,
                 };
-                ui.label(RichText::new(text).color(color));
+                ui.label(RichText::new(text).color(color))
+                    .on_hover_text("Camera report. Continuous AF can adjust focus without locking.");
                 ui.end_row();
             }
         });
@@ -403,9 +416,13 @@ impl App {
 
         if cam.supported.contains(&prop::SONY_S1) {
             let resp = ui
-                .add_sized([300.0, 32.0], egui::Button::new("Autofocus (hold)"))
+                .add_sized([300.0, 32.0], egui::Button::new(if self.af_down {
+                    "Half-press held"
+                } else {
+                    "Autofocus (hold)"
+                }))
                 .on_hover_text("Half-presses the shutter button while held");
-            let down = resp.is_pointer_button_down_on();
+            let down = autofocus_held(&resp, self.af_down);
             if down != self.af_down {
                 self.af_down = down;
                 self.worker.send(Command::HalfPress(down));
@@ -508,6 +525,36 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn autofocus_survives_click_timeout_and_releases_on_focus_loss() {
+        let ctx = egui::Context::default();
+        let pos = egui::pos2(40.0, 20.0);
+        let mut held = false;
+        let mut update = |time, focused, pressed: Option<bool>| {
+            let mut input = egui::RawInput { time: Some(time), focused, ..Default::default() };
+            input.events.push(egui::Event::PointerMoved(pos));
+            if let Some(pressed) = pressed {
+                input.events.push(egui::Event::PointerButton {
+                    pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let button = ui.add_sized([300.0, 32.0], egui::Button::new("Autofocus"));
+                    held = autofocus_held(&button, held);
+                });
+            });
+            held
+        };
+        assert!(!update(0.0, true, None));
+        assert!(update(0.1, true, Some(true)));
+        assert!(update(2.5, true, None));
+        assert!(!update(2.6, true, Some(false)));
+        assert!(update(3.0, true, Some(true)));
+        assert!(!update(3.1, false, None));
+        assert!(!update(3.2, true, None));
+    }
 
     #[test]
     fn movie_hint_requires_an_idle_a6300_in_movie_mode() {

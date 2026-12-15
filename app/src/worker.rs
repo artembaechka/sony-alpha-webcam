@@ -278,7 +278,10 @@ fn execute(cam: &mut SonyCamera<WpdTransport>, cmd: &Command) -> sony_ptp::Resul
     match *cmd {
         Command::SetValue { code, value } => cam.set_value(code, value),
         Command::Step { code, dir } => cam.step(code, dir).map(|_| ()),
-        Command::HalfPress(down) => cam.half_press(down),
+        Command::HalfPress(down) => {
+            debug!(down, "autofocus half-press");
+            cam.half_press(down)
+        }
         Command::FocusStep(n) => cam.focus_step(n),
         Command::Quit => Ok(()),
     }

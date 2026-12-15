@@ -30,11 +30,17 @@ pub fn format_value(code: u16, value: &Value) -> String {
                 format!("{v}%")
             }
         }
+        // Sony D213, also documented in libgphoto2's sony_focus_indication.
         prop::SONY_FOCUS_FOUND => match v {
-            1 => "—".into(),
+            1 => "No focus lock".into(),
             2 => "Focused".into(),
-            3 => "Not focused".into(),
+            3 => "Low contrast".into(),
             4 => "Tracking".into(),
+            5 => "Acquiring focus".into(),
+            6 => "Tracking · focused".into(),
+            7 => "Tracking · low contrast".into(),
+            8 => "Resumed".into(),
+            9 => "Paused".into(),
             _ => hex(v),
         },
         _ => v.to_string(),
@@ -194,6 +200,18 @@ pub fn order_key(code: u16, v: i64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_indications() {
+        let label = |v| format_value(prop::SONY_FOCUS_FOUND, &Value::Int(v));
+        assert_eq!(label(1), "No focus lock");
+        assert_eq!(label(2), "Focused");
+        assert_eq!(label(3), "Low contrast");
+        assert_eq!(label(5), "Acquiring focus");
+        assert_eq!(label(6), "Tracking · focused");
+        assert_eq!(label(7), "Tracking · low contrast");
+        assert_eq!(label(99), hex(99));
+    }
 
     #[test]
     fn f_numbers() {
