@@ -227,7 +227,10 @@ fn empty_preview(ui: &mut egui::Ui, status: &Status, had_camera: bool) {
             (if had_camera { "Connection lost — reconnecting…" } else { "Connection failed — retrying…" }, msg.as_str())
         }
         Status::Connecting(model) => ("Connecting…", model.as_str()),
-        Status::Connected(_) => ("Waiting for live view…", ""),
+        Status::Connected(_) => (
+            "Waiting for live view…",
+            "Exit playback or MENU on the camera. If the preview stays blank, reconnect USB.",
+        ),
     };
     ui.vertical_centered(|ui| {
         ui.add_space((ui.available_height() * 0.5 - 55.0).max(0.0));
@@ -435,10 +438,20 @@ impl App {
 
     fn prop_row(&mut self, ui: &mut egui::Ui, cam: &CameraState, code: u16, busy: bool) {
         let Some(p) = cam.props.get(&code) else { return };
-        ui.add_sized([LABEL_WIDTH, 20.0], egui::Label::new(codes::prop_name(code).unwrap_or("?")));
+        let label = match code {
+            prop::EXPOSURE_BIAS => "Exposure comp.",
+            prop::SONY_COLOR_TEMP => "Color temp.",
+            _ => codes::prop_name(code).unwrap_or("?"),
+        };
+        ui.add_sized([LABEL_WIDTH, 20.0], egui::Label::new(label));
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
             let editable = p.adjustable();
-            let current = format_value(code, &p.current);
+            let current = if code == prop::SONY_COLOR_TEMP && p.current_int() == Some(0) {
+                "—".to_owned()
+            } else {
+                format_value(code, &p.current)
+            };
             // Properties that move in steps get ◀ ▶ buttons.
             let steppable = p.steppable();
             ui.add_enabled_ui(editable && !busy, |ui| {

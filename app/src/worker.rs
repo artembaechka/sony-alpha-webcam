@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{bounded, Receiver, RecvTimeoutError, Sender, TrySendError};
 use ptp_wpd::{list_devices, ComGuard, DeviceEntry, WpdTransport};
+use sony_ptp::codes::prop;
 use sony_ptp::{PropDesc, SonyCamera, StepDirection};
 use tracing::{debug, info, warn};
 use zune_core::colorspace::ColorSpace;
@@ -341,11 +342,20 @@ fn session(
             }
             Ok(false) => {
                 errors = 0;
-                if last_frame.elapsed() > STALL_TIMEOUT {
+                // A responsive camera can explicitly pause live view. Keep the
+                // controls usable and poll for resumption without reconnecting.
+                let paused = cam.prop(prop::SONY_LIVE_VIEW_STATUS).and_then(PropDesc::current_int) == Some(0);
+                if paused {
+                    if shared.frame.lock().unwrap().take().is_some() {
+                        *shared.fps.lock().unwrap() = 0.0;
+                    }
+                    last_frame = Instant::now();
+                } else if last_frame.elapsed() > STALL_TIMEOUT {
                     anyhow::bail!("live view stalled");
                 }
                 // No new frame yet: wait a little, but wake up for commands.
-                match rx.recv_timeout(Duration::from_millis(4)) {
+                let delay = if paused { 100 } else { 4 };
+                match rx.recv_timeout(Duration::from_millis(delay)) {
                     Ok(c) => {
                         if handle(&mut cam, shared, c)? {
                             return Ok(());

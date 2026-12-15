@@ -215,6 +215,9 @@ pub fn liveview(device: Option<String>, frames: usize, out: Option<PathBuf>) -> 
         bytes / ok.max(1) / 1024,
         dims
     );
+    if frames > 0 && ok == 0 {
+        bail!("no live view frames received");
+    }
     Ok(())
 }
 
@@ -313,5 +316,6 @@ pub fn set(device: Option<String>, code: &str, value: &str) -> Result<()> {
     };
     cam.refresh_props()?;
     println!("after ({} ms): {}  result: {r:?}", start.elapsed().as_millis(), show(&cam));
+    r?;
     Ok(())
 }

@@ -165,7 +165,11 @@ impl<T: Transport> SonyCamera<T> {
                 Err(e) => debug!("waiting for properties: {e}"),
             }
             if Instant::now() > deadline {
-                warn!("camera did not report any properties after connect");
+                if self.props.is_empty() {
+                    warn!("camera did not report any properties after connect");
+                } else {
+                    warn!("camera reported properties but live view is not ready (D221 = 0)");
+                }
                 break;
             }
             sleep(Duration::from_millis(100));
