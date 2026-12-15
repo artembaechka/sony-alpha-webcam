@@ -1,38 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640">
   <title>Sony A6300 → OBS over USB</title>
-  <defs>
-    <radialGradient id="glass">
-      <stop stop-color="#111217"/>
-      <stop offset=".76" stop-color="#14171d"/>
-      <stop offset="1" stop-color="#242831"/>
-    </radialGradient>
-    <path id="blade" d="M-65 -112.58H166.5A201 201 0 0 0 -14.25 -200.5Z"/>
-    <path id="tick" d="M0 -244V-220"/>
-  </defs>
-  <rect width="1280" height="640" fill="#111318"/>
-  <g transform="translate(996 320) scale(.91)">
-    <circle r="274" fill="none" stroke="#262a31" stroke-width="46"/>
-    <circle r="274" fill="none" stroke="#111318" stroke-width="45" stroke-dasharray="3 5.608"/>
-    <circle r="247" fill="url(#glass)" stroke="#44474c" stroke-width="2"/>
-    <circle r="233" fill="none" stroke="#999b9d" stroke-width="10" stroke-dasharray="1.5 10.7"/>
-    <g stroke="#ff974e" stroke-width="5">
-      <use href="#tick"/><use href="#tick" transform="rotate(90)"/>
-      <use href="#tick" transform="rotate(180)"/><use href="#tick" transform="rotate(270)"/>
-    </g>
-    <g transform="rotate(-15)" stroke="#111318" stroke-width="5" stroke-linejoin="round">
-      <use href="#blade" fill="#ffb16d"/>
-      <use href="#blade" transform="rotate(60)" fill="#ff9c4c"/>
-      <use href="#blade" transform="rotate(120)" fill="#f57b32"/>
-      <use href="#blade" transform="rotate(180)" fill="#dc5925"/>
-      <use href="#blade" transform="rotate(240)" fill="#ed6b28"/>
-      <use href="#blade" transform="rotate(300)" fill="#ff8e43"/>
-    </g>
+  <rect width="1280" height="640" fill="#f3f1e9"/>
+  <g fill="#171716" font-family="Inter, Arial, sans-serif" font-weight="600" letter-spacing="-9">
+    <text x="64" y="209" font-size="203">Sony A6300</text>
+    <text x="66" y="575" font-size="182" letter-spacing="-8">OBS over USB</text>
   </g>
-  <g font-family="Arial, sans-serif" font-weight="bold" fill="#f7f6f2">
-    <text x="78" y="115" font-size="25" letter-spacing="4" fill="#ff984e">SONY ALPHA WEBCAM</text>
-    <text x="70" y="287" font-size="110" letter-spacing="-5">Sony A6300</text>
-    <path d="M80 373H169M135 338L170 373L135 408" stroke="#ff984e" stroke-width="12" fill="none"/>
-    <text x="196" y="402" font-size="74" letter-spacing="-3">OBS over USB</text>
-    <text x="78" y="532" font-size="27" font-weight="normal" fill="#b9bec6">Windows 11   /   Open source   /   Rust</text>
+  <g fill="#ec4816" transform="translate(0 321)">
+    <path d="M75 -29H153V29H75Z M95 -15V-5H113V-15Z M95 5V15H113V5Z" fill-rule="evenodd"/>
+    <path d="M148 -43H239Q253 -43 262 -36L285 -21H321V21H285L262 36Q253 43 239 43H148Z"/>
+    <path d="M310 0H1183M1114 -69L1183 0L1114 69" fill="none" stroke="#ec4816" stroke-width="26"/>
   </g>
 </svg>
