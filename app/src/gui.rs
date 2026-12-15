@@ -15,6 +15,12 @@ use crate::worker::{CameraState, Command, Status, Worker};
 pub fn run() -> anyhow::Result<()> {
     let (vcam_writer, vcam_status) = vcam::writer();
     let options = eframe::NativeOptions {
+        // Move events also request repaints. Keep the window thread responsive
+        // instead of waiting for a refresh on every drag event.
+        wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
+            present_mode: wgpu::PresentMode::AutoNoVsync,
+            ..Default::default()
+        },
         viewport: egui::ViewportBuilder::default()
             .with_title("Sony Alpha Webcam")
             .with_inner_size([1340.0, 720.0])
@@ -25,6 +31,7 @@ pub fn run() -> anyhow::Result<()> {
         "Sony Alpha Webcam",
         options,
         Box::new(move |cc| {
+            install_move_filter(cc);
             let mut visuals = egui::Visuals::dark();
             visuals.widgets.noninteractive.fg_stroke.color = Color32::from_gray(192);
             visuals.panel_fill = Color32::from_rgb(28, 30, 34);
@@ -47,6 +54,45 @@ pub fn run() -> anyhow::Result<()> {
         }),
     )
     .map_err(|e| anyhow::anyhow!("GUI failed: {e}"))
+}
+
+// winit turns WM_WINDOWPOSCHANGED into Moved, which egui-winit 0.33
+// repaints even though DWM can move the existing surface unchanged.
+fn install_move_filter(cc: &eframe::CreationContext<'_>) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DefWindowProcW, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+        WINDOWPOS, WM_NCDESTROY, WM_WINDOWPOSCHANGED,
+    };
+
+    unsafe extern "system" fn filter(
+        hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, id: usize, _: usize,
+    ) -> LRESULT {
+        // SAFETY: Windows supplies a WINDOWPOS for the duration of this message.
+        // Keep normal processing for resize, visibility, frame and DPI changes.
+        unsafe {
+            if msg == WM_WINDOWPOSCHANGED && lp.0 != 0 {
+                let flags = (*(lp.0 as *const WINDOWPOS)).flags;
+                let other = SWP_NOMOVE | SWP_FRAMECHANGED | SWP_HIDEWINDOW | SWP_SHOWWINDOW;
+                if flags.contains(SWP_NOSIZE) && (flags & other).0 == 0 {
+                    return DefWindowProcW(hwnd, msg, wp, lp);
+                }
+            } else if msg == WM_NCDESTROY {
+                let _ = RemoveWindowSubclass(hwnd, Some(filter), id);
+            }
+            DefSubclassProc(hwnd, msg, wp, lp)
+        }
+    }
+
+    if let Ok(RawWindowHandle::Win32(handle)) = cc.window_handle().map(|h| h.as_raw()) {
+        // Installed on the window's owning thread, with no borrowed callback data.
+        let hwnd = HWND(handle.hwnd.get() as *mut _);
+        if !unsafe { SetWindowSubclass(hwnd, Some(filter), 1, 0) }.as_bool() {
+            tracing::warn!("Could not install window move filter");
+        }
+    }
 }
 
 const ACCENT: Color32 = Color32::from_rgb(255, 161, 85);
