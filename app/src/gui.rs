@@ -216,7 +216,12 @@ fn signal_row(ui: &mut egui::Ui, size: Option<[usize; 2]>, fps: f32) -> egui::Re
     .rect
 }
 
-fn empty_preview(ui: &mut egui::Ui, status: &Status, had_camera: bool) {
+fn movie_start_hint(model: &str, mode: Option<i64>, live_view: Option<i64>) -> bool {
+    model == "ILCE-6300" && matches!(mode, Some(0x8050..=0x8054)) && live_view == Some(0)
+}
+
+fn empty_preview(ui: &mut egui::Ui, status: &Status, had_camera: bool, cam: &CameraState) {
+    let value = |code| cam.props.get(&code).and_then(PropDesc::current_int);
     let (title, detail) = match status {
         Status::Searching { hint } => (
             if had_camera { "Connection lost — reconnecting…" } else { "No camera detected" },
@@ -227,6 +232,14 @@ fn empty_preview(ui: &mut egui::Ui, status: &Status, had_camera: bool) {
             (if had_camera { "Connection lost — reconnecting…" } else { "Connection failed — retrying…" }, msg.as_str())
         }
         Status::Connecting(model) => ("Connecting…", model.as_str()),
+        Status::Connected(model)
+            if movie_start_hint(model, value(prop::EXPOSURE_PROGRAM_MODE), value(prop::SONY_LIVE_VIEW_STATUS)) =>
+        {
+            (
+                "Waiting for live view…",
+                "Turn the camera dial to M (photo). Once the preview appears, switch back to Movie. Keep USB connected.",
+            )
+        }
         Status::Connected(_) => (
             "Waiting for live view…",
             "Exit playback or MENU on the camera. If the preview stays blank, reconnect USB.",
@@ -320,7 +333,7 @@ impl eframe::App for App {
                     });
                 }
                 _ => {
-                    empty_preview(ui, &status, self.had_camera);
+                    empty_preview(ui, &status, self.had_camera, &cam);
                 }
             }
         });
@@ -495,6 +508,15 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn movie_hint_requires_an_idle_a6300_in_movie_mode() {
+        assert!(movie_start_hint("ILCE-6300", Some(0x8053), Some(0)));
+        assert!(!movie_start_hint("ILCE-6300", Some(0x8053), Some(1)));
+        assert!(!movie_start_hint("ILCE-6300", Some(1), Some(0)));
+        assert!(!movie_start_hint("ILCE-6300", None, Some(0)));
+        assert!(!movie_start_hint("Other", Some(0x8053), Some(0)));
+    }
 
     #[test]
     fn signal_labels_fit_the_minimum_window() {

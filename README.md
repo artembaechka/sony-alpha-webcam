@@ -20,6 +20,10 @@ virtual camera at 30 fps**. The extra pixels come from scaling.
 3. Run `sony-remote.exe`. Check the live view. If **Install webcam** appears, click it and approve the Windows administrator prompt.
 4. Keep the app running. In OBS, add a **Video Capture Device** and select **Sony Camera (sony-remote)**. You can also select it in Zoom, Teams, Discord and browsers.
 
+**Blank preview on the A6300 in Movie mode?** Leave USB connected and turn
+the physical mode dial to **M** (still photos). Once live view starts, turn
+the dial back to **Movie**. You can keep the app open throughout.
+
 **Compatibility** — Tested on Sony ILCE-6300 (A6300), firmware 2.0, Windows 11.
 Other models are unconfirmed.
 
@@ -48,7 +52,7 @@ Notes on the A6300 (see `fixtures/a6300` for raw dumps):
 - Aperture, shutter, ISO and exposure compensation can only be changed in
   one-notch steps, and each step needs ~0.5 s before the camera accepts the
   next one. Jumping far (e.g. ISO 100 → 6400) therefore takes a few seconds.
-- Exposure is only adjustable with the mode dial on P/A/S/M.
+- Use P/A/S/M for exposure control. ISO adjustment also works in Movie M.
 - The A6300 does not offer remote manual focus; use the focus ring.
 
 ## Build
